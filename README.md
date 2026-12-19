@@ -9,7 +9,8 @@ Current progress :
 | Feature | State |
 |-----------|-----------|
 | UI   | 🚧 In Progress |
-| Proxmox connection | 📝 To do  |
+| Proxmox connection | 🚧 In Progress  |
+| Settings persistance   | 📝 To do |
 
 To build, install rust :
 ```bash
