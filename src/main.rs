@@ -1,4 +1,3 @@
-use adw::PreferencesPage;
 use adw::gtk;
 use adw::prelude::*;
 use gtk::gio;
