@@ -2,19 +2,31 @@ use adw::gtk;
 use adw::prelude::*;
 use gtk::{gio, glib};
 
+enum ProxmoxAuthMode {
+    Token,
+    Credentials,
+}
+
 async fn check_connexion(
     ip: &str,
     username: &str,
     password: &str,
+    mode: ProxmoxAuthMode,
 ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
     let url = format!("https://{ip}");
-    let usr = format!("{username}@pam");
 
-    let client = proxmox_client::ProxmoxClient::builder(&url)
-        .accept_invalid_certs(true)
-        .build()?;
+    let client = match mode {
+        ProxmoxAuthMode::Token => {
+            proxmox_client::ProxmoxClient::with_api_token(&url, username, password)?
+        }
+        ProxmoxAuthMode::Credentials => proxmox_client::ProxmoxClient::builder(&url)
+            .accept_invalid_certs(true)
+            .build()?,
+    };
 
-    client.login(&usr, password).await?;
+    if matches!(mode, ProxmoxAuthMode::Credentials) {
+        client.login(username, password).await?;
+    };
 
     let version = client.version().await?;
     match version.version {
@@ -49,6 +61,7 @@ fn main() {
             #[strong] runtime_handle,
             move |_, _| {
                 let preferences_dialog = adw::PreferencesDialog::new();
+                let preferences_page = adw::PreferencesPage::new();
 
                 let ip_field = adw::EntryRow::builder()
                     .title("Server IP")
@@ -64,12 +77,85 @@ fn main() {
                 let credentials_password_field = adw::PasswordEntryRow::builder()
                     .title("Password")
                     .build();
+                let selector_options = gtk::StringList::new(&[
+                    "pam",
+                    "pve",
+                ]);
+                let credentials_type_selector = adw::ComboRow::builder()
+                    .model(&selector_options)
+                    .title("Authentification Mode")
+                    .build();
+                let token_auth_switch = adw::SwitchRow::builder()
+                    .title("Use API token")
+                    .build();
+                let credentials_advanced_field = adw::ExpanderRow::builder()
+                    .title("Advanced settings")
+                    .build();
+                credentials_advanced_field.add_row(&credentials_type_selector);
+                credentials_advanced_field.add_row(&token_auth_switch);
+                credentials_advanced_field.connect_expanded_notify(glib::clone!(
+                    #[weak] preferences_dialog,
+                    move |_| {
+                        glib::timeout_add_local_once(
+                            std::time::Duration::from_millis(135),
+                            glib::clone!(
+                                #[weak] preferences_dialog,
+                                move || {
+                                    preferences_dialog.set_content_height(-1);
+                                }
+                            ),
+                        );
+                    }
+                ));
+                let credentials_advanced_group = adw::PreferencesGroup::new();
+                credentials_advanced_group.add(&credentials_advanced_field);
 
-                let credentials_group = adw::PreferencesGroup::builder()
+                let credentials_user_group = adw::PreferencesGroup::builder()
                     .title("Credentials")
                     .build();
-                credentials_group.add(&credentials_username_field);
-                credentials_group.add(&credentials_password_field);
+                credentials_user_group.add(&credentials_username_field);
+                credentials_user_group.add(&credentials_password_field);
+
+                let credentials_token_field = adw::EntryRow::builder()
+                    .title("API Token")
+                    .build();
+
+
+                let credentials_token_name_field = adw::EntryRow::builder()
+                    .title("Token Name")
+                    .build();
+
+                let credentials_token_username_field = adw::EntryRow::builder()
+                    .title("Username")
+                    .build();
+
+                let credentials_token_group = adw::PreferencesGroup::builder()
+                    .title("Credentials")
+                    .build();
+                credentials_token_group.add(&credentials_token_field);
+                credentials_token_group.add(&credentials_token_username_field);
+                credentials_token_group.add(&credentials_token_name_field);
+
+                token_auth_switch.connect_active_notify(glib::clone!(
+                    #[weak] preferences_page,
+                    #[strong] credentials_token_group,
+                    #[strong] credentials_user_group,
+                    #[strong] preferences_dialog,
+                    move |switch| {
+                        println!("test");
+                        println!("Switch state : {:?}", switch.is_active());
+                        if switch.is_active() {
+                            preferences_page.remove(&credentials_user_group);
+                            preferences_page.insert(&credentials_token_group, 1);
+                            preferences_dialog.set_content_height(-1);
+
+                        } else {
+                            preferences_page.remove(&credentials_token_group);
+                            preferences_page.insert(&credentials_user_group, 1);
+                            preferences_dialog.set_content_height(-1);
+                        }
+                    }
+                ));
 
                 let test_connexion_button = adw::ButtonRow::builder()
                     .title("Test connexion")
@@ -89,7 +175,7 @@ fn main() {
                     Some("failed"),
                 );
                 connexion_indicator.add_named(
-                    &gtk::Image::from_icon_name("builder-check-symbolic"),
+                    &gtk::Image::from_icon_name("check-outlined-symbolic"),
                     Some("success"),
                 );
 
@@ -102,6 +188,12 @@ fn main() {
                     #[weak] ip_field,
                     #[weak] credentials_username_field,
                     #[weak] credentials_password_field,
+                    #[weak] credentials_type_selector,
+                    #[weak] credentials_token_field,
+                    #[weak] credentials_token_name_field,
+                    #[weak] credentials_token_username_field,
+                    #[weak] selector_options,
+                    #[weak] token_auth_switch,
                     move |_| {
 
                         if !test_connexion_created.get() {
@@ -112,23 +204,38 @@ fn main() {
                         }
 
                         let ip = ip_field.text();
-                        let username = credentials_username_field.text();
-                        let password = credentials_password_field.text();
+                        let username_field = credentials_username_field.text();
+                        let realm_selected = credentials_type_selector.selected();
+                        let realm = selector_options.string(realm_selected).unwrap();
+                        let token_username_field = credentials_token_username_field.text();
+                        let token_name = credentials_token_name_field.text();
+                        let username = if token_auth_switch.is_active() {format!("{token_username_field}@{realm}!{token_name}")} else {format!("{username_field}@{realm}")};
+                        let password = if token_auth_switch.is_active() {credentials_token_field.text()} else {credentials_password_field.text()};
+
+                        println!("{}", username);
 
                         connexion_indicator.set_visible_child_name("running");
+                        let mode = if token_auth_switch.is_active() {ProxmoxAuthMode::Token} else {ProxmoxAuthMode::Credentials};
                         let task = runtime_handle.spawn(async move {
-                            check_connexion(&ip, &username, &password).await
+                            check_connexion(&ip, &username, &password, mode).await
                         });
 
                         let connexion_indicator_clone = connexion_indicator.clone();
                         let connection_row_clone = connection_row.clone();
 
                         gtk::glib::MainContext::default().spawn_local(async move {
-                            let result = task.await.unwrap();
-                            match result {
-                                Ok(msg) => {
-                                    connexion_indicator_clone.set_visible_child_name("success");
-                                    connection_row_clone.set_subtitle(&msg);
+                            match task.await {
+                                Ok(result) => {
+                                    match result {
+                                        Ok(result) => {
+                                            connexion_indicator_clone.set_visible_child_name("success");
+                                            connection_row_clone.set_subtitle(&result);
+                                        }
+                                        Err(error) => {
+                                            connection_row_clone.set_subtitle(&error.to_string());
+                                            connexion_indicator_clone.set_visible_child_name("failed");
+                                        }
+                                    }
                                 }
                                 Err(error) => {
                                     connection_row_clone.set_subtitle(&error.to_string());
@@ -141,9 +248,9 @@ fn main() {
 
                 test_connexion_group.add(&test_connexion_button);
 
-                let preferences_page = adw::PreferencesPage::new();
                 preferences_page.add(&ip_group);
-                preferences_page.add(&credentials_group);
+                preferences_page.add(&credentials_user_group);
+                preferences_page.add(&credentials_advanced_group);
                 preferences_page.add(&test_connexion_group);
 
                 preferences_dialog.add(&preferences_page);
