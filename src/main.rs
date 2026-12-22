@@ -13,14 +13,33 @@ async fn check_connexion(
     password: &str,
     mode: ProxmoxAuthMode,
 ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-    let url = format!("https://{ip}");
+    let protocol: &str;
+    let url = match ip.split_once("://") {
+        Some(data) => {
+            protocol = data.0;
+            ip.to_string()
+        }
+        None => {
+            protocol = "https";
+            format!("https://{ip}")
+        }
+    };
+
+    let allow_insecure = match protocol {
+        "https" => false,
+        "http" => true,
+        _ => return Err(std::io::Error::other("Wrong protocol").into()),
+    };
 
     let client = match mode {
-        ProxmoxAuthMode::Token => {
-            proxmox_client::ProxmoxClient::with_api_token(&url, username, password)?
-        }
+        ProxmoxAuthMode::Token => proxmox_client::ProxmoxClient::builder(&url)
+            .accept_invalid_certs(true)
+            .api_token(username, password)
+            .allow_insecure_http(allow_insecure)
+            .build()?,
         ProxmoxAuthMode::Credentials => proxmox_client::ProxmoxClient::builder(&url)
             .accept_invalid_certs(true)
+            .allow_insecure_http(allow_insecure)
             .build()?,
     };
 
@@ -142,8 +161,6 @@ fn main() {
                     #[strong] credentials_user_group,
                     #[strong] preferences_dialog,
                     move |switch| {
-                        println!("test");
-                        println!("Switch state : {:?}", switch.is_active());
                         if switch.is_active() {
                             preferences_page.remove(&credentials_user_group);
                             preferences_page.insert(&credentials_token_group, 1);
@@ -211,8 +228,6 @@ fn main() {
                         let token_name = credentials_token_name_field.text();
                         let username = if token_auth_switch.is_active() {format!("{token_username_field}@{realm}!{token_name}")} else {format!("{username_field}@{realm}")};
                         let password = if token_auth_switch.is_active() {credentials_token_field.text()} else {credentials_password_field.text()};
-
-                        println!("{}", username);
 
                         connexion_indicator.set_visible_child_name("running");
                         let mode = if token_auth_switch.is_active() {ProxmoxAuthMode::Token} else {ProxmoxAuthMode::Credentials};
