@@ -54,16 +54,44 @@ async fn check_connexion(
     }
 }
 
+async fn get_password() -> oo7::Result<String> {
+    let keyring = oo7::Keyring::new().await?;
+    let attributes = &[("type", "password")];
+    let items = keyring.search_items(attributes).await?;
+    let value = match items.first() {
+        Some(item) => item.secret().await?,
+        None => return Ok(String::from("")),
+    };
+    match value.as_str() {
+        Some(text) => Ok(String::from(text)),
+        _ => Ok(String::from("Error")),
+    }
+}
+
+async fn set_password(password: String) -> oo7::Result<()> {
+    let keyring = oo7::Keyring::new().await?;
+    let attributes = &[("type", "password")];
+    keyring
+        .create_item("ProxmoxClient", attributes, password, true)
+        .await?;
+    Ok(())
+}
+
 fn main() {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .unwrap();
+
     let runtime_handle = runtime.handle().clone();
+
+    runtime_handle.spawn(get_password());
 
     let app = adw::Application::builder()
         .application_id("com.esteladac.ProxmoxClient")
         .build();
+
+    let settings = gio::Settings::new("com.esteladac.ProxmoxClient");
 
     app.connect_activate(move |app| {
         let window = adw::ApplicationWindow::builder()
@@ -78,13 +106,16 @@ fn main() {
 
         open_preferences.connect_activate(gtk::glib::clone!(
             #[strong] runtime_handle,
+            #[weak] settings,
             move |_, _| {
                 let preferences_dialog = adw::PreferencesDialog::new();
                 let preferences_page = adw::PreferencesPage::new();
 
                 let ip_field = adw::EntryRow::builder()
                     .title("Server IP")
+                    .activates_default(false)
                     .build();
+                settings.bind("server-address",&ip_field,"text").build();
                 let ip_group = adw::PreferencesGroup::builder()
                     .title("Server informations")
                     .build();
@@ -93,9 +124,24 @@ fn main() {
                 let credentials_username_field = adw::EntryRow::builder()
                     .title("Username")
                     .build();
+                settings.bind("username",&credentials_username_field,"text").build();
                 let credentials_password_field = adw::PasswordEntryRow::builder()
                     .title("Password")
+                    .text(
+                        match runtime_handle.block_on(get_password()) {
+                            Ok(password) => password,
+                            Err(error) => format!("Error: {}", error)
+                        }
+                    )
                     .build();
+
+                credentials_password_field.connect_changed(glib::clone!(
+                    #[strong] runtime_handle,
+                    #[weak] credentials_password_field,
+                    move |_| {
+                        runtime_handle.spawn(set_password(String::from(credentials_password_field.text())));
+                    }
+                ));
                 let selector_options = gtk::StringList::new(&[
                     "pam",
                     "pve",
@@ -104,9 +150,11 @@ fn main() {
                     .model(&selector_options)
                     .title("Authentification Mode")
                     .build();
+                settings.bind("auth-mode", &credentials_type_selector, "selected").build();
                 let token_auth_switch = adw::SwitchRow::builder()
                     .title("Use API token")
                     .build();
+                settings.bind("server-mode", &token_auth_switch, "active").build();
                 let credentials_advanced_field = adw::ExpanderRow::builder()
                     .title("Advanced settings")
                     .build();
@@ -138,15 +186,17 @@ fn main() {
                 let credentials_token_field = adw::EntryRow::builder()
                     .title("API Token")
                     .build();
-
+                // Password there
 
                 let credentials_token_name_field = adw::EntryRow::builder()
                     .title("Token Name")
                     .build();
+                settings.bind("token-name", &credentials_token_name_field, "text").build();
 
                 let credentials_token_username_field = adw::EntryRow::builder()
                     .title("Username")
                     .build();
+                settings.bind("username", &credentials_token_username_field, "text").build();
 
                 let credentials_token_group = adw::PreferencesGroup::builder()
                     .title("Credentials")
@@ -155,13 +205,15 @@ fn main() {
                 credentials_token_group.add(&credentials_token_username_field);
                 credentials_token_group.add(&credentials_token_name_field);
 
-                token_auth_switch.connect_active_notify(glib::clone!(
+
+                settings.connect_changed(Some("server-mode"), glib::clone!(
                     #[weak] preferences_page,
                     #[strong] credentials_token_group,
                     #[strong] credentials_user_group,
                     #[strong] preferences_dialog,
-                    move |switch| {
-                        if switch.is_active() {
+                    #[weak] settings,
+                    move |_, key| {
+                        if settings.boolean(key) {
                             preferences_page.remove(&credentials_user_group);
                             preferences_page.insert(&credentials_token_group, 1);
                             preferences_dialog.set_content_height(-1);
@@ -264,7 +316,11 @@ fn main() {
                 test_connexion_group.add(&test_connexion_button);
 
                 preferences_page.add(&ip_group);
-                preferences_page.add(&credentials_user_group);
+                if settings.boolean("server-mode") {
+                    preferences_page.add(&credentials_token_group);
+                } else {
+                    preferences_page.add(&credentials_user_group);
+                }
                 preferences_page.add(&credentials_advanced_group);
                 preferences_page.add(&test_connexion_group);
 

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+    <schema id="com.esteladac.ProxmoxClient"
+            path="/com/esteladac/ProxmoxClient/">
+
+        <key name="server-address" type="s">
+            <default>''</default>
+            <summary>Server address</summary>
+            <description>The proxmox VE server http/https address</description>
+        </key>
+        <key name="server-mode" type="b">
+            <default>false</default>
+            <summary>Server mode</summary>
+            <description>Token or credentials</description>
+        </key>
+        <key name="auth-mode" type="u">
+            <default>0</default>
+            <summary>Authentification mode</summary>
+            <description>PAM/PVE</description>
+        </key>
+        <key name="username" type="s">
+            <default>''</default>
+            <summary>PVE Username</summary>
+            <description></description>
+        </key>
+        <key name="token-name" type="s">
+            <default>''</default>
+            <summary>Token name in PVE</summary>
+            <description></description>
+        </key>
+    </schema>
+</schemalist>

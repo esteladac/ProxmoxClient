@@ -1,0 +1,1 @@
+GSETTINGS_SCHEMA_DIR=data cargo run
